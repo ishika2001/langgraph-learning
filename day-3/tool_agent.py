@@ -4,6 +4,10 @@ import ast
 import operator
 
 from langchain_core.tools import tool
+from langchain_ollama import ChatOllama
+
+from langgraph.graph import START, END, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
 
 
 operations = {
@@ -17,9 +21,7 @@ operations = {
 }
 
 
-def calculate_expression(expression):
-    """Safely evaluate basic mathematical expressions."""
-
+def calculate_expression(expression: str):
     def evaluate(node):
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
             return node.value
@@ -40,22 +42,58 @@ def calculate_expression(expression):
 
 @tool
 def calculator(expression: str) -> str:
-    """Calculate a mathematical expression such as 25 * 8 or 100 / 4."""
-
+    """Calculate a mathematical expression."""
     try:
-        result = calculate_expression(expression)
-        return str(result)
+        return str(calculate_expression(expression))
     except Exception as error:
         return f"Calculation error: {error}"
 
 
 @tool
 def get_current_time() -> str:
-    """Get the current local system date and time with timezone."""
-
-    return datetime.now().astimezone().strftime(
-        "%Y-%m-%d %H:%M:%S %Z"
-    )
+    """Get the current local date and time."""
+    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
 tools = [calculator, get_current_time]
+
+
+llm = ChatOllama(
+    model="qwen2.5:3b",
+    temperature=0
+)
+
+llm_with_tools = llm.bind_tools(tools)
+
+
+def agent(state: MessagesState):
+    response = llm_with_tools.invoke(state["messages"])
+    return {"messages": [response]}
+
+
+builder = StateGraph(MessagesState)
+
+builder.add_node("agent", agent)
+builder.add_node("tools", ToolNode(tools))
+
+builder.add_edge(START, "agent")
+
+builder.add_conditional_edges("agent", tools_condition)
+
+builder.add_edge("tools", "agent")
+
+graph = builder.compile()
+
+while True:
+    question = input("\nYou: ")
+
+    if question.lower() in ["exit", "quit"]:
+        break
+
+    result = graph.invoke({
+        "messages": [
+            {"role": "user", "content": question}
+        ]
+    })
+
+    print("\nAgent:", result["messages"][-1].content)
